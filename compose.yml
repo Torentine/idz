@@ -1,0 +1,80 @@
+name: scania-aps
+
+x-aps: &aps
+  image: scania-aps:local
+  build: .
+  environment: &aps-env
+    MLFLOW_TRACKING_URI: http://mlflow:5000
+    ROUTER_URL: http://router:8000
+    DRIFT_THRESHOLD: ${DRIFT_THRESHOLD:-0.20}
+    STAGING_MIN_AUC: ${STAGING_MIN_AUC:-0.85}
+    STAGING_MIN_RECALL: ${STAGING_MIN_RECALL:-0.75}
+
+services:
+  mlflow:
+    <<: *aps
+    entrypoint: ["/usr/bin/dumb-init", "--"]
+    command:
+      - /opt/aps-venv/bin/mlflow
+      - server
+      - --host=0.0.0.0
+      - --port=5000
+      - --workers=2
+      - --backend-store-uri=sqlite:////store/mlflow/tracking.db
+      - --artifacts-destination=/store/mlflow/artifacts
+      - --default-artifact-root=mlflow-artifacts:/
+    ports:
+      - "127.0.0.1:${MLFLOW_PORT:-5007}:5000"
+    volumes:
+      - mlflow:/store/mlflow
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:5000/health"]
+      interval: 3s
+      timeout: 3s
+      retries: 40
+
+  router:
+    <<: *aps
+    entrypoint: ["/usr/bin/dumb-init", "--"]
+    command: ["/opt/aps-venv/bin/gunicorn", "--bind=0.0.0.0:8000", "--workers=1", "--threads=8", "--access-logfile=-", "app:app"]
+    ports:
+      - "127.0.0.1:${ROUTER_PORT:-8007}:8000"
+    volumes:
+      - router:/store/router
+    depends_on:
+      mlflow:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8000/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 25
+
+  airflow:
+    <<: *aps
+    command: ["bash", "-c", "rm -f /opt/airflow/state/airflow-webserver.pid && exec airflow standalone"]
+    environment:
+      <<: *aps-env
+      APS_DAILY_SCHEDULE: ${APS_DAILY_SCHEDULE:-true}
+      AIRFLOW_HOME: /opt/airflow/state
+      AIRFLOW__CORE__DAGS_FOLDER: /opt/airflow/dags
+      AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+      AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "false"
+      AIRFLOW__CORE__EXECUTOR: SequentialExecutor
+      AIRFLOW__WEBSERVER__EXPOSE_CONFIG: "false"
+      AIRFLOW__SCHEDULER__SCHEDULER_HEALTH_CHECK_THRESHOLD: "60"
+    ports:
+      - "127.0.0.1:${AIRFLOW_PORT:-8087}:8080"
+    volumes:
+      - airflow:/opt/airflow/state
+      - ${APS_RUNTIME_DIR:-./runtime}:/workspace/runtime
+    depends_on:
+      mlflow:
+        condition: service_healthy
+      router:
+        condition: service_healthy
+
+volumes:
+  airflow:
+  mlflow:
+  router:

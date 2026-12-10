@@ -1,0 +1,12 @@
+.git
+.env*
+.work
+.venv
+runtime
+data
+logs
+models
+reports
+**/__pycache__
+*.pptx
+Текст_выступления.md
